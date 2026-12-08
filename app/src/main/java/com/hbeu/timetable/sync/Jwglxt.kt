@@ -1,0 +1,337 @@
+/**
+ * 湖工课表 · 湖北工程学院课程表
+ * 作者：史宇浩
+ *
+ * 正方教务系统的地址与页面解析：登录后把课表 DOM 抓成课程列表。
+ */
+package com.hbeu.timetable.sync
+
+import com.hbeu.timetable.data.Course
+import org.json.JSONObject
+import org.json.JSONTokener
+
+/**
+ * 正方教务（湖北工程学院 V-9.0）课表抓取。
+ *
+ * 页面是 JS 渲染的，直接下载 HTML 拿到的是空壳，所以必须在 WebView 里已经渲染好的 DOM 上取值：
+ * 注入 [CAPTURE_JS] → 返回 JSON 字符串 → Kotlin 侧只做周次展开。
+ */
+object Jwglxt {
+
+    const val HOST = "219.138.200.19"
+    const val LOGIN_URL = "http://219.138.200.19/jwglxt/xtgl/login_slogin.html"
+
+    /**
+     * layout=default 是关键：正方只在这个参数存在时才渲染完整页面（导航条 + CSS + 标签页），
+     * 不带它返回的是没有样式的裸内容片段，标签页和表格都不会出现。
+     */
+    const val KB_URL = "http://219.138.200.19/jwglxt/kbcx/xskbcx_cxXskbcxIndex.html?gnmkdm=N2151&layout=default"
+
+    /** 电脑端 UA：让学校按桌面版返回页面，DOM 结构才和样本一致 */
+    const val DESKTOP_UA =
+        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
+
+    /**
+     * 抓取前先准备：如果表格还没渲染，就点一下「学期课表」标签把它切出来。
+     * 页面用 bootstrap tab，点 <a> 会触发 ajax 渲染。
+     */
+    val PREPARE_JS = """
+(function(){
+  try{
+    var grid = document.getElementById('kbgrid_table_0');
+    if (grid && grid.querySelector('td[id] span.title')) return 'ready:' + document.querySelectorAll('#kbgrid_table_0 td[id] span.title').length;
+    var all = document.querySelectorAll('a,li,span,button');
+    for (var i=0;i<all.length;i++){
+      var el = all[i];
+      var t = (el.textContent||'').replace(/\s+/g,'');
+      if (t === '学期课表') {
+        var target = el;
+        if (el.tagName === 'SPAN' && el.parentElement && el.parentElement.tagName === 'A') target = el.parentElement;
+        target.click();
+        return 'clicked';
+      }
+    }
+    return 'notab';
+  }catch(e){ return 'err:' + e; }
+})()
+""".trimIndent()
+
+    /**
+     * 在课表页执行：遍历 table#kbgrid_table_0 里带 id="日-节" 的格子，
+     * 按 rowspan 算连堂，按 "节/周" 切分同格内的多段课程。
+     */
+    val CAPTURE_JS = """
+(function(){
+  try{
+    var t = document.getElementById('kbgrid_table_0')
+         || document.querySelector('table.timetable1');
+    if(!t){ return JSON.stringify({ok:false,reason:'当前页面没找到课表表格，请先进入「课表查询」页面'}); }
+    var items = [];
+    var sawZw = false;
+    var tds = t.querySelectorAll('td[id]');
+    for (var i=0;i<tds.length;i++){
+      var td = tds[i];
+      var m = /^(\d+)-(\d+)$/.exec(td.id || '');
+      if(!m) continue;
+      var titleEl = td.querySelector('span.title');
+      if(!titleEl) continue;
+      var name = (titleEl.textContent || '').replace(/\s+/g,' ').trim();
+      if(!name) continue;
+      var segs = [], cur = null;
+      var ps = td.querySelectorAll('p');
+      for (var j=0;j<ps.length;j++){
+        var p = ps[j];
+        var sp = p.querySelector('span[title]');
+        var key = sp ? (sp.getAttribute('title')||'').replace(/\s/g,'') : '';
+        var val = (p.textContent||'').replace(/\s+/g,' ').trim();
+        if(key === '节/周'){
+          sawZw = true;
+          cur = {zw: val, room:'', teacher:''};
+          segs.push(cur);
+        } else if(cur){
+          if(key === '上课地点') cur.room = val;
+          else if(key === '教师') cur.teacher = val;
+        }
+      }
+      if(segs.length === 0){ segs.push({zw:'', room:'', teacher:''}); }
+      items.push({
+        day: parseInt(m[1],10),
+        start: parseInt(m[2],10),
+        span: parseInt(td.getAttribute('rowspan')||'1',10),
+        name: name,
+        segs: segs
+      });
+    }
+    if(items.length === 0){ return JSON.stringify({ok:false,reason:'课表还没加载出来，等表格出现后再点「抓取」'}); }
+    if(!sawZw){ return JSON.stringify({ok:false,reason:'现在显示的是「周课表」，请先点上面的「学期课表」标签，表格出来后再抓取'}); }
+    var headEl = document.querySelector('.timetable_title');
+    var title = headEl ? (headEl.textContent || '') : '';
+    if (title.indexOf('的课表') < 0) {
+      // 兜底：有的模板表头类名不一样，直接在整页文本里找「XXX的课表」「学号：xxx」
+      var bodyTxt = (document.body && document.body.innerText) ? document.body.innerText : '';
+      var m1 = bodyTxt.match(/[^\n]{0,12}的课表/);
+      var m2 = bodyTxt.match(/学号\s*[:：]\s*[0-9A-Za-z]+/);
+      var m3 = bodyTxt.match(/\d{4}\s*[-—~]\s*\d{4}\s*学年\s*第\s*[一二三四1-4]\s*学期/);
+      var frag = m1 ? m1[0] : '';
+      frag = frag.replace(/^[\s\S]*(学期|学年)/, '');
+      title = (m3 ? m3[0] + ' ' : '') + frag + (m2 ? ' ' + m2[0] : '');
+    }
+    return JSON.stringify({ok:true, items: items, title: title.replace(/\s+/g,' ').trim()});
+  }catch(e){
+    return JSON.stringify({ok:false, reason: '脚本异常: ' + ('' + e)});
+  }
+})()
+""".trimIndent()
+
+    /**
+     * 课表页表头就是这个结构（来自 kbcx_sample.html）：
+     *   <div class="timetable_title">
+     *     <h6 class="pull-left">2026-2027学年第1学期</h6>史宇浩的课表
+     *     <h6 class="pull-right">　学号：000000000000</h6>
+     *   </div>
+     * 姓名和学号都在这里，比去猜别的页面靠谱得多。
+     */
+    fun titleOf(raw: String): String =
+        runCatching { JSONObject(raw).optString("title") }.getOrDefault("")
+
+    private val xhRe = Regex("""学号\s*[:：]\s*([0-9A-Za-z]+)""")
+
+    private val nameJunk = Regex("""^(第\s*[一二三四1234]\s*学期?|[一二三四1234]\s*学期|学期|学年|年度|年|级)""")
+    private val nameBad = listOf(
+        "课表", "学期", "学年", "教务", "学生", "教师", "学院", "专业",
+        "首页", "应用", "我的", "更多", "登录", "退出", "查询", "通知", "公告"
+    )
+
+    /**
+     * "2026-2027学年第1学期史宇浩的课表" → 史宇浩
+     *
+     * 名字有 2 个字也有 4 个字，前面还紧挨着「学年学期」，
+     * 所以不能按固定长度往前截：先从「的课表」往左取一段汉字，
+     * 再把「第1学期 / 一学期 / 学年 / 年」一层层削掉，最后落在 2-4 个字上。
+     */
+    fun nameOf(title: String): String? {
+        val idx = title.indexOf("的课表")
+        if (idx <= 0) return null
+        val sb = StringBuilder()
+        var i = idx - 1
+        while (i >= 0 && sb.length < 8 && title[i] in '一'..'龥') {
+            sb.append(title[i]); i--
+        }
+        var s = sb.reverse().toString()
+        var guard = 0
+        while (guard++ < 6) {
+            val m = nameJunk.find(s) ?: break
+            s = s.removeRange(m.range)
+        }
+        s = s.trim()
+        if (s.length > 4) s = s.takeLast(4)
+        return s.takeIf { it.length in 2..4 && nameBad.none(it::contains) }
+    }
+
+    /** "…学号：000000000000…" → 000000000000 */
+    fun xhOf(title: String): String = xhRe.find(title)?.groupValues?.get(1) ?: ""
+
+    /**
+     * 表头里带着学年学期：「2026-2027学年第1学期」，直接抠出来，不用再让用户选。
+     */
+    private val yqRe = Regex("""(\d{4}-\d{4})\s*学年\s*第\s*([一二三123])\s*学期""")
+
+    fun yearTermOf(title: String): Pair<String, Int>? {
+        val m = yqRe.find(title) ?: return null
+        val year = m.groupValues[1]
+        val term = when (m.groupValues[2]) {
+            "一", "1" -> 1
+            "二", "2" -> 2
+            "三", "3" -> 0 // 小学期就不要了
+            else -> 0
+        }
+        if (term == 0) return null
+        return year to term
+    }
+
+    /**
+     * 「学期课表」这张页面上的学年/学期下拉：value 分别是起始年（2026）和 3 / 12 / 16
+     * （1、2、3 学期）。把它掰到指定学期，页面会自己重新拉一遍这张表。
+     */
+    fun switchTermJs(year: String, term: Int): String {
+        val y = year.trim().substringBefore("-").ifEmpty { year.trim() }
+        val q = if (term == 2) "12" else "3"
+        return """
+(function(){
+  try{
+    var f = document.querySelector('select[name="xnm"]');
+    var g = document.querySelector('select[name="xqm"]');
+    if (!f || !g) return JSON.stringify({ok:false, why:'no-select'});
+    function set(el, v){
+      el.value = v;
+      if (window.jQuery) { jQuery(el).val(v).trigger('change'); }
+      else { el.dispatchEvent(new Event('change', {bubbles:true})); }
+      return el.value == v;
+    }
+    var a = set(f, "$y"), b = set(g, "$q");
+    // 有的版本改了学年学期不会自己刷新，还得点一下「查询」
+    try{
+      var bs = document.querySelectorAll('button, a, input[type="button"]');
+      for (var i = 0; i < bs.length; i++){
+        var txt = ((bs[i].innerText || bs[i].value || '') + '').replace(/\s+/g, '');
+        if (txt === '查询' || txt === '搜索'){ bs[i].click(); break; }
+      }
+    }catch(e2){}
+    return JSON.stringify({ok: a && b, y: f.value, q: g.value});
+  }catch(e){ return JSON.stringify({ok:false, why:'' + e}); }
+})()
+""".trimIndent()
+    }
+
+    /**
+     * 登录后落在移动门户首页，右上角（蓝色标题栏里、头像左边）就是学生姓名。
+     * 模板结构各版本不一样，所以不按 class 找，按「位置」找：
+     * 视口顶部 20% 以内、右半边、内容正好 2-4 个汉字的叶子节点。
+     */
+    val NAME_JS = """
+(function(){
+  try{
+    var W = window.innerWidth || 360, H = window.innerHeight || 640;
+    var re = /^[\u4e00-\u9fa5]{2,4}$/;
+    var bad = /^(教务系统|正方|首页|应用|我的|通知公告|消息提醒|更多|登录|退出|返回|学生|教师|课表|设置|服务|资产|日历)$/;
+    var els = document.getElementsByTagName('*');
+    var best = '', bestScore = 1e18;
+    for (var i = 0; i < els.length; i++){
+      var el = els[i];
+      if (el.childElementCount) continue;
+      var t = (el.textContent || '').replace(/\s+/g, '').trim();
+      if (!re.test(t) || bad.test(t)) continue;
+      var r = el.getBoundingClientRect();
+      if (r.width <= 0 || r.height <= 0) continue;
+      if (r.top > H * 0.20 || r.left < W * 0.42) continue;
+      var score = Math.abs(r.left - W * 0.80) + Math.abs(r.top - H * 0.05) * 0.5;
+      if (score < bestScore){ bestScore = score; best = t; }
+    }
+    return JSON.stringify({name: best});
+  }catch(e){ return JSON.stringify({name:''}); }
+})()
+""".trimIndent()
+
+    fun parseName(raw: String): String {
+        val o = runCatching { JSONObject(unwrap(raw)) }.getOrNull() ?: return ""
+        val n = o.optString("name").trim()
+        return if (n.length in 2..4) n else ""
+    }
+
+    /** evaluateJavascript 的回调结果是「JSON 编码过的字符串」，这里是拆包 */
+    fun unwrap(escaped: String?): String {
+        if (escaped.isNullOrBlank() || escaped == "null") return ""
+        return runCatching { JSONTokener(escaped).nextValue() as String }.getOrDefault(escaped)
+    }
+
+    private val weekRe = Regex("""(\d+(?:-\d+)?(?:,\d+(?:-\d+)?)*)\s*周\s*(?:[（(]?(单|双)[)）]?)?""")
+
+    /** "5-18周" → 5..18；"12-18周(双)" → 12,14,16,18；"7-17周(单)" → 奇数周 */
+    fun parseWeeks(text: String): List<Int> {
+        val m = weekRe.find(text) ?: return emptyList()
+        val body = m.groupValues[1]
+        val parity = m.groupValues[2]
+        val set = sortedSetOf<Int>()
+        body.split(",").forEach { part ->
+            val p = part.trim()
+            if (p.isEmpty()) return@forEach
+            if (p.contains("-")) {
+                val a = p.substringBefore("-").toIntOrNull() ?: return@forEach
+                val b = p.substringAfter("-").toIntOrNull() ?: return@forEach
+                for (w in a..b) set.add(w)
+            } else {
+                p.toIntOrNull()?.let { set.add(it) }
+            }
+        }
+        var list = set.toList()
+        if (parity == "单") list = list.filter { it % 2 == 1 }
+        if (parity == "双") list = list.filter { it % 2 == 0 }
+        return list
+    }
+
+    fun parseCaptured(raw: String, fallbackTotalWeeks: Int = 18): List<Course> {
+        val o = JSONObject(raw)
+        if (!o.optBoolean("ok")) {
+            throw IllegalStateException(o.optString("reason", "抓取失败"))
+        }
+        val items = o.optJSONArray("items") ?: throw IllegalStateException("没有读到课程数据")
+        val out = ArrayList<Course>()
+        for (i in 0 until items.length()) {
+            val it = items.getJSONObject(i)
+            val day = it.optInt("day", 1)
+            val start = it.optInt("start", 1)
+            val span = it.optInt("span", 1)
+            val end = start + span - 1
+            val name = it.optString("name").trim()
+            if (name.isEmpty()) continue
+            val segs = it.optJSONArray("segs")
+            if (segs == null || segs.length() == 0) {
+                out.add(Course(name, "", "", day, start, end, (1..fallbackTotalWeeks).toList(), ""))
+                continue
+            }
+            for (j in 0 until segs.length()) {
+                val s = segs.getJSONObject(j)
+                val zw = s.optString("zw").trim()
+                var weeks = parseWeeks(zw)
+                if (weeks.isEmpty()) weeks = (1..fallbackTotalWeeks).toList()
+                out.add(
+                    Course(
+                        name = name,
+                        teacher = s.optString("teacher").trim(),
+                        room = cleanRoom(s.optString("room")),
+                        day = day,
+                        start = start,
+                        end = end,
+                        weeks = weeks,
+                        weekText = zw
+                    )
+                )
+            }
+        }
+        if (out.isEmpty()) throw IllegalStateException("课表是空的，可能还没选课或学期不对")
+        return out.sortedWith(compareBy({ it.day }, { it.start }))
+    }
+
+    private fun cleanRoom(s: String): String =
+        s.replace("湖北工程学院", "").replace(Regex("\\s+"), " ").trim()
+}

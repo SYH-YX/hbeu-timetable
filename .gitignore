@@ -1,0 +1,29 @@
+# Android / Gradle
+build/
+app/build/
+.gradle/
+local.properties
+*.iml
+.idea/
+captures/
+.externalNativeBuild/
+.cxx/
+
+# 签名文件与密钥（绝对不要进仓库）
+debug.keystore
+*.jks
+*.keystore
+keystore.properties
+
+# 本地产物
+*.apk
+*.aab
+dist/
+tmp/
+
+# 我自己写代码时的设计稿和脚本，不属于 App 本身
+design/
+
+# 系统杂项
+.DS_Store
+Thumbs.db
