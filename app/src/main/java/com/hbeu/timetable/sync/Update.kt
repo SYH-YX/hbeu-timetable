@@ -32,12 +32,11 @@ data class NewVersion(
 object Update {
 
     /**
-     * 版本清单地址。把 REPLACE_ME 换成自己的 Gitee 用户名和仓库名即可，例如：
-     * https://gitee.com/shihao/hbeu-timetable/raw/master/version.json
-     *
-     * 还没填的时候 App 不会去请求（见 configured），免得每次打开都空等一次超时。
+     * 版本清单地址。用 GitHub Release 的 latest 别名，永远指向最新一版，
+     * 发新版只要建一个 Release 并把 version.json 一起传上去，App 不用改。
      */
-    const val MANIFEST_URL = "https://gitee.com/REPLACE_ME/REPLACE_ME/raw/master/version.json"
+    const val MANIFEST_URL =
+        "https://github.com/SYH-YX/hbeu-timetable/releases/latest/download/version.json"
 
     /** 下载下来的 APK 放在 cacheDir/update/ 里 */
     private const val DIR = "update"

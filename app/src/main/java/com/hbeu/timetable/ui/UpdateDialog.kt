@@ -80,14 +80,14 @@ fun UpdateHost() {
         if (!UpdateBus.manual) return@LaunchedEffect
         UpdateBus.manual = false
         if (!Update.configured) {
-            phase = UpdatePhase.Failed("更新地址还没配置。把 Update.kt 里的 MANIFEST_URL 换成自己的 Gitee 仓库地址，再重新打包。")
+            phase = UpdatePhase.Failed("更新地址还没配置。把 Update.kt 里的 MANIFEST_URL 换成自己的仓库地址，再重新打包。")
             return@LaunchedEffect
         }
         phase = UpdatePhase.Checking
         Update.touch(ctx)
         val v = Update.fetch()
         phase = when {
-            v == null -> UpdatePhase.Failed("没能连上更新服务器，看看网络，或者 Gitee 仓库是不是私有状态。")
+            v == null -> UpdatePhase.Failed("没能连上更新服务器，看看网络，或者仓库是不是私有状态。")
             v.code > Update.currentCode(ctx) -> UpdatePhase.Found(v)
             else -> UpdatePhase.Latest(Update.currentName(ctx))
         }

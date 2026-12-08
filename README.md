@@ -1,13 +1,14 @@
 # 湖工课表（湖北工程学院课程表 App）
 
 Android 版课程表阅读器，数据从正方教务（V-9.0，http://219.138.200.19）的内嵌 WebView 里抓取，
-抓一次后整学期离线使用。包名 `com.hbeu.timetable`，当前版本 YX-1.1。
+抓一次后整学期离线使用。包名 `com.hbeu.timetable`，当前版本 YX-1.2。
 
 作者：史宇浩
 
 ## 当前产物
 
-- `湖工课表-YX-1.1.apk`（10.2 MB，release 构建，minSdk 24 / targetSdk 34）
+- `湖工课表-YX-1.2.apk`（10.2 MB，release 构建，minSdk 24 / targetSdk 34）
+- GitHub 仓库：<https://github.com/SYH-YX/hbeu-timetable>，发行包在 [Releases](https://github.com/SYH-YX/hbeu-timetable/releases)
 - 与之前所有版本同一个签名证书（`49eb14fa…59e8`），可以直接覆盖安装，课表不会丢。
 
 ## 构建
@@ -263,4 +264,12 @@ app/src/main/java/com/hbeu/timetable/
 - **新增 `publish.ps1`**（工作区根目录，纯 ASCII，PS 5.1 不会乱码）：`publish.ps1 -Repo "owner/repo" -Version "YX-1.2" -VersionCode 41`，自动写版本号、把 `MANIFEST_URL` 改成对应 Gitee 地址、打 release 包、算 sha256/size、生成 `dist/version.json`，更新说明从 `dist/notes.txt` 读。
 - **发版流程**：`publish.ps1` → 把 `dist/hbeu-timetable-<版本>.apk` 和 `dist/version.json` 传到 Gitee 仓库根目录（master 分支、仓库必须公开）→ 用户下次打开 App 就收到提示。
 - 注意：`Update.kt` 里 `MANIFEST_URL` 现在还是 `REPLACE_ME` 占位，`configured` 为 false 时 App 完全不联网检查；换成真实仓库地址重新打包后才生效。
+
+### YX-1.2（开源发布）
+- **更新清单地址定下来**：`Update.kt` 的 `MANIFEST_URL` 改成
+  `https://github.com/SYH-YX/hbeu-timetable/releases/latest/download/version.json`。
+  用了 Release 的 `latest` 别名，所以以后发新版不用改代码——建一个 Release，把 `version.json` 一起传上去就行。
+- **仓库公开**：源码、构建脚本（`publish.ps1`）、更新记录都在 <https://github.com/SYH-YX/hbeu-timetable>；`.gitignore` 排除了 `build/`、`debug.keystore`、`*.apk`、`dist/`，签名文件和产物不进仓库。
+- **签名改成可选**：`app/build.gradle.kts` 里只有根目录存在 `debug.keystore` 时才用它（发版机），别人 clone 下来直接用 Android 插件的默认 debug 签名也能编译。
+- **发版流程（GitHub）**：改 `versionCode`/`versionName` 和 `CHANGELOG.md` → `gradle assembleRelease` → 建 Release（tag `vX.Y`）→ 上传 `hbeu-timetable-YX-X.Y.apk` 和 `version.json`（`url` 指向这个 Release 的下载地址）→ 老用户下次打开 App 就会收到提示。
 

@@ -2,6 +2,10 @@
 
 版本号从 `0.1` 一路改到 `YX-1.x`，内部 `versionCode` 连续递增，同一个签名证书，可以直接覆盖安装。
 
+## YX-1.2
+- 更新清单地址接上 GitHub Release：`https://github.com/SYH-YX/hbeu-timetable/releases/latest/download/version.json`，发新版只要建一个 Release 并把 `version.json` 一起传上去。
+- 仓库公开，源码、构建脚本、发行包都在 `SYH-YX/hbeu-timetable`。
+
 ## YX-1.1
 - 应用内更新：读 Gitee/GitHub 上的 `version.json`，比对 `versionCode`，下载并校验 APK，再交给系统安装器。
 - 高级选项页页脚可手动「检查更新」；打开 App 时静默检查一天一次。
