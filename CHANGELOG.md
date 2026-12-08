@@ -5,6 +5,7 @@
 ## YX-1.2
 - 更新清单地址接上 GitHub Release：`https://github.com/SYH-YX/hbeu-timetable/releases/latest/download/version.json`，发新版只要建一个 Release 并把 `version.json` 一起传上去。
 - 仓库公开，源码、构建脚本、发行包都在 `SYH-YX/hbeu-timetable`。
+- README 重写：加了 logo 横幅（`docs/banner.png`）、逐屏使用说明、权限对照表、常见问题、隐私说明。
 
 ## YX-1.1
 - 应用内更新：读 Gitee/GitHub 上的 `version.json`，比对 `versionCode`，下载并校验 APK，再交给系统安装器。
