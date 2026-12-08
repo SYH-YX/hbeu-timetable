@@ -358,7 +358,7 @@ fun AdvancedScreen(onBack: () -> Unit) {
             Column(
                 Modifier
                     .fillMaxWidth()
-                    .clickable { UpdateBus.manual = true }
+                    .clickable { UpdateBus.request++ }
                     .padding(vertical = 8.dp),
                 horizontalAlignment = Alignment.CenterHorizontally
             ) {

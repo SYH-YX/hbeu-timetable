@@ -1,7 +1,7 @@
 /**
  * 湖工课表 · 湖北工程学院课程表
  * 作者：史宇浩
- * 该文件职责：检查新版本、下载 APK、拉起系统安装器（更新走 Gitee 上的 version.json + APK）。
+ * 该文件职责：检查新版本、下载 APK、拉起系统安装器（更新走 GitHub Release 上的 version.json + APK，连不上时自动换镜像）。
  */
 package com.hbeu.timetable.sync
 
@@ -84,19 +84,43 @@ object Update {
         ctx.getSharedPreferences(SP, Context.MODE_PRIVATE).edit().putInt(K_SKIP, code).apply()
     }
 
-    /** 拉清单；任何一步失败都返回 null（静默失败，不打扰用户） */
+    /**
+     * 国内网络经常连不上 github.com（尤其是校园网和移动数据），
+     * 所以直连排第一，后面跟几个 GitHub 加速镜像，谁能用就用谁。
+     */
+    private val MIRRORS = listOf(
+        "https://gh-proxy.com/",
+        "https://ghfast.top/",
+        "https://ghproxy.net/"
+    )
+
+    /** 清单地址挨个试：直连 → 镜像 */
+    private fun manifestUrls(): List<String> = listOf(MANIFEST_URL) + MIRRORS.map { it + MANIFEST_URL }
+
+    /** 下载地址同理：清单里的直链先试，连不上再套镜像前缀 */
+    private fun downloadUrls(raw: String): List<String> =
+        if (raw.startsWith("https://github.com/")) listOf(raw) + MIRRORS.map { it + raw }
+        else listOf(raw)
+
+    private fun readText(url: String): String? = runCatching {
+        val conn = (URL(url).openConnection() as HttpURLConnection).apply {
+            connectTimeout = 4000
+            readTimeout = 6000
+            instanceFollowRedirects = true
+            setRequestProperty("Accept", "application/json")
+            setRequestProperty("Cache-Control", "no-cache")
+            setRequestProperty("User-Agent", "hbeu-timetable")
+        }
+        conn.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
+    }.getOrNull()
+
+    /** 拉清单；直连和镜像轮着试，谁先给出一份能解析的清单就用谁，全失败返回 null */
     suspend fun fetch(): NewVersion? = withContext(Dispatchers.IO) {
-        val body = runCatching {
-            val conn = (URL(MANIFEST_URL).openConnection() as HttpURLConnection).apply {
-                connectTimeout = 6000
-                readTimeout = 6000
-                instanceFollowRedirects = true
-                setRequestProperty("Accept", "application/json")
-                setRequestProperty("Cache-Control", "no-cache")
-            }
-            conn.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
-        }.getOrNull() ?: return@withContext null
-        parse(body)
+        for (u in manifestUrls()) {
+            val v = readText(u)?.let { parse(it) }
+            if (v != null) return@withContext v
+        }
+        null
     }
 
     fun parse(json: String): NewVersion? = runCatching {
@@ -123,50 +147,62 @@ object Update {
         v: NewVersion,
         onProgress: (Int) -> Unit
     ): File? = withContext(Dispatchers.IO) {
-        val file = runCatching {
-            val dir = File(ctx.cacheDir, DIR).apply { mkdirs() }
-            // 换版本时先清掉旧的，免得缓存越攒越大
-            dir.listFiles()?.forEach { if (it.name != "app-${v.code}.apk") it.delete() }
-            val out = File(dir, "app-${v.code}.apk")
+        val dir = File(ctx.cacheDir, DIR).apply { mkdirs() }
+        // 换版本时先清掉旧的，免得缓存越攒越大
+        dir.listFiles()?.forEach { if (it.name != "app-${v.code}.apk") it.delete() }
+        val out = File(dir, "app-${v.code}.apk")
+        for (u in downloadUrls(v.url)) {
+            out.delete()
+            onProgress(0)
+            if (fetchTo(u, out, v, onProgress) && checkFile(out, v)) return@withContext out
+        }
+        out.delete()
+        null
+    }
 
-            val conn = (URL(v.url).openConnection() as HttpURLConnection).apply {
-                connectTimeout = 10000
-                readTimeout = 20000
-                instanceFollowRedirects = true
-            }
-            val total = if (v.size > 0) v.size else conn.contentLengthLong
-            conn.inputStream.use { input ->
-                out.outputStream().use { os ->
-                    val buf = ByteArray(64 * 1024)
-                    var read = 0L
-                    var lastPct = -1
-                    while (true) {
-                        val n = input.read(buf)
-                        if (n < 0) break
-                        os.write(buf, 0, n)
-                        read += n
-                        if (total > 0) {
-                            val pct = (read * 100 / total).toInt().coerceIn(0, 100)
-                            if (pct != lastPct) {
-                                lastPct = pct
-                                onProgress(pct)
-                            }
+    /** 单次下载，返回有没有把流读完（读完不代表文件对，还要 checkFile） */
+    private fun fetchTo(
+        url: String,
+        out: File,
+        v: NewVersion,
+        onProgress: (Int) -> Unit
+    ): Boolean = runCatching {
+        val conn = (URL(url).openConnection() as HttpURLConnection).apply {
+            connectTimeout = 10000
+            readTimeout = 20000
+            instanceFollowRedirects = true
+            setRequestProperty("User-Agent", "hbeu-timetable")
+        }
+        val total = if (v.size > 0) v.size else conn.contentLengthLong
+        conn.inputStream.use { input ->
+            out.outputStream().use { os ->
+                val buf = ByteArray(64 * 1024)
+                var read = 0L
+                var lastPct = -1
+                while (true) {
+                    val n = input.read(buf)
+                    if (n < 0) break
+                    os.write(buf, 0, n)
+                    read += n
+                    if (total > 0) {
+                        val pct = (read * 100 / total).toInt().coerceIn(0, 100)
+                        if (pct != lastPct) {
+                            lastPct = pct
+                            onProgress(pct)
                         }
                     }
                 }
             }
-            out
-        }.getOrNull() ?: return@withContext null
+        }
+        true
+    }.getOrDefault(false)
 
-        if (file.length() <= 0 || (v.size > 0 && file.length() != v.size)) {
-            file.delete()
-            return@withContext null
-        }
-        if (v.sha256.isNotBlank() && !sha256(file).equals(v.sha256, ignoreCase = true)) {
-            file.delete()
-            return@withContext null
-        }
-        file
+    /** 字节数和 sha256 都对上才算下好了 */
+    private fun checkFile(f: File, v: NewVersion): Boolean {
+        if (f.length() <= 0) return false
+        if (v.size > 0 && f.length() != v.size) return false
+        if (v.sha256.isNotBlank() && !sha256(f).equals(v.sha256, ignoreCase = true)) return false
+        return true
     }
 
     private fun sha256(f: File): String = runCatching {
