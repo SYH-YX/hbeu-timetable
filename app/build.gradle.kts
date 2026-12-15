@@ -11,8 +11,8 @@ android {
         applicationId = "com.hbeu.timetable"
         minSdk = 24
         targetSdk = 34
-        versionCode = 43
-        versionName = "YX-1.4"
+        versionCode = 44
+        versionName = "YX-1.5"
     }
 
     // 仓库里不放签名文件：根目录有 debug.keystore 就用它（发版机），

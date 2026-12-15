@@ -73,34 +73,42 @@ object Jwglxt {
       var td = tds[i];
       var m = /^(\d+)-(\d+)$/.exec(td.id || '');
       if(!m) continue;
-      var titleEl = td.querySelector('span.title');
-      if(!titleEl) continue;
-      var name = (titleEl.textContent || '').replace(/\s+/g,' ').trim();
-      if(!name) continue;
-      var segs = [], cur = null;
-      var ps = td.querySelectorAll('p');
-      for (var j=0;j<ps.length;j++){
-        var p = ps[j];
-        var sp = p.querySelector('span[title]');
-        var key = sp ? (sp.getAttribute('title')||'').replace(/\s/g,'') : '';
-        var val = (p.textContent||'').replace(/\s+/g,' ').trim();
-        if(key === '节/周'){
-          sawZw = true;
-          cur = {zw: val, room:'', teacher:''};
-          segs.push(cur);
-        } else if(cur){
-          if(key === '上课地点') cur.room = val;
-          else if(key === '教师') cur.teacher = val;
+      // 一个格子里可能塞了不止一门课：每门课是一个 div.timetable_con，
+      // 各自带自己的课程名和字段（同一格单双周两门不同的课就是这样渲染的）。
+      // 只取 td 里第一个 span.title 会把后面的课名丢掉、字段全并到第一门上。
+      var blocks = td.querySelectorAll('.timetable_con');
+      if (blocks.length === 0) blocks = [td];
+      for (var b=0;b<blocks.length;b++){
+        var box = blocks[b];
+        var titleEl = box.querySelector('span.title');
+        if(!titleEl) continue;
+        var name = (titleEl.textContent || '').replace(/\s+/g,' ').trim();
+        if(!name) continue;
+        var segs = [], cur = null;
+        var ps = box.querySelectorAll('p');
+        for (var j=0;j<ps.length;j++){
+          var p = ps[j];
+          var sp = p.querySelector('span[title]');
+          var key = sp ? (sp.getAttribute('title')||'').replace(/\s/g,'') : '';
+          var val = (p.textContent||'').replace(/\s+/g,' ').trim();
+          if(key === '节/周'){
+            sawZw = true;
+            cur = {zw: val, room:'', teacher:''};
+            segs.push(cur);
+          } else if(cur){
+            if(key === '上课地点') cur.room = val;
+            else if(key === '教师') cur.teacher = val;
+          }
         }
+        if(segs.length === 0){ segs.push({zw:'', room:'', teacher:''}); }
+        items.push({
+          day: parseInt(m[1],10),
+          start: parseInt(m[2],10),
+          span: parseInt(td.getAttribute('rowspan')||'1',10),
+          name: name,
+          segs: segs
+        });
       }
-      if(segs.length === 0){ segs.push({zw:'', room:'', teacher:''}); }
-      items.push({
-        day: parseInt(m[1],10),
-        start: parseInt(m[2],10),
-        span: parseInt(td.getAttribute('rowspan')||'1',10),
-        name: name,
-        segs: segs
-      });
     }
     if(items.length === 0){ return JSON.stringify({ok:false,reason:'课表还没加载出来，等表格出现后再点「抓取」'}); }
     if(!sawZw){ return JSON.stringify({ok:false,reason:'现在显示的是「周课表」，请先点上面的「学期课表」标签，表格出来后再抓取'}); }
@@ -264,29 +272,43 @@ object Jwglxt {
         return runCatching { JSONTokener(escaped).nextValue() as String }.getOrDefault(escaped)
     }
 
-    private val weekRe = Regex("""(\d+(?:-\d+)?(?:,\d+(?:-\d+)?)*)\s*周\s*(?:[（(]?(单|双)[)）]?)?""")
+    private val weekRe = Regex("""(\d+(?:-\d+)?(?:\s*,\s*\d+(?:-\d+)?)*)\s*周\s*(?:[（(]?\s*(单|双)\s*[)）]?)?""")
 
-    /** "5-18周" → 5..18；"12-18周(双)" → 12,14,16,18；"7-17周(单)" → 奇数周 */
+    /**
+     * "5-18周" → 5..18；"12-18周(双)" → 12,14,16,18；"7-17周(单)" → 奇数周。
+     *
+     * 有的课周次分两段写：「1-4周,6-8周」或「1-4周,6-8周(单)」——以前只取第一处匹配，
+     * 第二段直接丢了，表现就是这门课有几周不显示。这里把所有「N周」段都吃下来；
+     * 单/双 写在最后一段后面时，管的是它前面那几段。
+     */
     fun parseWeeks(text: String): List<Int> {
-        val m = weekRe.find(text) ?: return emptyList()
-        val body = m.groupValues[1]
-        val parity = m.groupValues[2]
+        val ms = weekRe.findAll(text).toList()
+        if (ms.isEmpty()) return emptyList()
+        val lastParityIdx = ms.indexOfLast { it.groupValues[2].isNotEmpty() }
+        val parityAll = if (lastParityIdx >= 0) ms[lastParityIdx].groupValues[2] else ""
         val set = sortedSetOf<Int>()
-        body.split(",").forEach { part ->
-            val p = part.trim()
-            if (p.isEmpty()) return@forEach
-            if (p.contains("-")) {
-                val a = p.substringBefore("-").toIntOrNull() ?: return@forEach
-                val b = p.substringAfter("-").toIntOrNull() ?: return@forEach
-                for (w in a..b) set.add(w)
-            } else {
-                p.toIntOrNull()?.let { set.add(it) }
+        ms.forEachIndexed { idx, m ->
+            val body = m.groupValues[1]
+            val parity = m.groupValues[2].ifEmpty { if (idx < lastParityIdx) parityAll else "" }
+            val seg = sortedSetOf<Int>()
+            body.split(",").forEach { part ->
+                val p = part.trim()
+                if (p.isEmpty()) return@forEach
+                if (p.contains("-")) {
+                    val a = p.substringBefore("-").trim().toIntOrNull() ?: return@forEach
+                    val b = p.substringAfter("-").trim().toIntOrNull() ?: return@forEach
+                    for (w in a..b) seg.add(w)
+                } else {
+                    p.toIntOrNull()?.let { seg.add(it) }
+                }
+            }
+            when (parity) {
+                "单" -> seg.filter { it % 2 == 1 }.forEach { set.add(it) }
+                "双" -> seg.filter { it % 2 == 0 }.forEach { set.add(it) }
+                else -> seg.forEach { set.add(it) }
             }
         }
-        var list = set.toList()
-        if (parity == "单") list = list.filter { it % 2 == 1 }
-        if (parity == "双") list = list.filter { it % 2 == 0 }
-        return list
+        return set.toList()
     }
 
     fun parseCaptured(raw: String, fallbackTotalWeeks: Int = 18): List<Course> {
@@ -329,7 +351,13 @@ object Jwglxt {
             }
         }
         if (out.isEmpty()) throw IllegalStateException("课表是空的，可能还没选课或学期不对")
-        return out.sortedWith(compareBy({ it.day }, { it.start }))
+        // 页面对同一门课重复渲染时只留一条，避免「多课」
+        val unique = LinkedHashMap<String, Course>()
+        out.forEach { c ->
+            val key = "${c.name}|${c.day}|${c.start}|${c.end}|${c.room}|${c.teacher}|${c.weeks}"
+            if (!unique.containsKey(key)) unique[key] = c
+        }
+        return unique.values.sortedWith(compareBy({ it.day }, { it.start }))
     }
 
     private fun cleanRoom(s: String): String =

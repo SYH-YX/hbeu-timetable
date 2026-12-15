@@ -42,7 +42,7 @@
 
 **最新版**：<https://github.com/SYH-YX/hbeu-timetable/releases/latest>
 
-在 Releases 页面下载 `hbeu-timetable-YX-1.2.apk`（10.2 MB），然后在手机上安装：
+在 Releases 页面下载 `hbeu-timetable-YX-1.5.apk`（10.2 MB），然后在手机上安装：
 
 1. 用手机浏览器打开上面的链接，点 APK 下载
 2. 下载完成后点开文件，系统会提示「禁止安装未知应用」→ 点「设置」→ 允许当前浏览器安装
