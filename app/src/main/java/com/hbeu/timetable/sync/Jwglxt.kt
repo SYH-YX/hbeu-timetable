@@ -112,6 +112,41 @@ object Jwglxt {
     }
     if(items.length === 0){ return JSON.stringify({ok:false,reason:'课表还没加载出来，等表格出现后再点「抓取」'}); }
     if(!sawZw){ return JSON.stringify({ok:false,reason:'现在显示的是「周课表」，请先点上面的「学期课表」标签，表格出来后再抓取'}); }
+    // 列表版（#kblist_table）是另一个来源：每门课一行，字段是纯文字。
+    // 格子版和列表版互相补漏——任意一边漏画了某门课，另一边还能补上。
+    var list = [];
+    var lt = document.getElementById('kblist_table');
+    if (lt) {
+      var bodies = lt.querySelectorAll('tbody');
+      for (var bi = 0; bi < bodies.length; bi++) {
+        var tb = bodies[bi];
+        var curDay = 0, curStart = 0, curEnd = 0;
+        var tm = /^xq_(\d+)$/.exec(tb.id || '');
+        if (tm) curDay = parseInt(tm[1], 10);
+        var trs = tb.querySelectorAll('tr');
+        for (var ri = 0; ri < trs.length; ri++) {
+          var tr = trs[ri];
+          var jc = tr.querySelector('td[id^="jc_"]');
+          if (jc) {
+            var jm = /^jc_(\d+)-(\d+)-(\d+)$/.exec(jc.id || '');
+            if (jm) {
+              curDay = parseInt(jm[1], 10);
+              curStart = parseInt(jm[2], 10);
+              curEnd = parseInt(jm[3], 10);
+            }
+          }
+          if (!curDay || !curStart || !curEnd) continue;
+          var cells = tr.querySelectorAll('td');
+          var info = '';
+          for (var ci = 0; ci < cells.length; ci++) {
+            var ct = (cells[ci].textContent || '').replace(/\s+/g, ' ').trim();
+            if (ct.length > info.length) info = ct;
+          }
+          if (info.indexOf('周数') < 0) continue;
+          list.push({day: curDay, start: curStart, end: curEnd, text: info});
+        }
+      }
+    }
     var headEl = document.querySelector('.timetable_title');
     var title = headEl ? (headEl.textContent || '') : '';
     if (title.indexOf('的课表') < 0) {
@@ -124,7 +159,7 @@ object Jwglxt {
       frag = frag.replace(/^[\s\S]*(学期|学年)/, '');
       title = (m3 ? m3[0] + ' ' : '') + frag + (m2 ? ' ' + m2[0] : '');
     }
-    return JSON.stringify({ok:true, items: items, title: title.replace(/\s+/g,' ').trim()});
+    return JSON.stringify({ok:true, items: items, list: list, title: title.replace(/\s+/g,' ').trim()});
   }catch(e){
     return JSON.stringify({ok:false, reason: '脚本异常: ' + ('' + e)});
   }
@@ -272,7 +307,33 @@ object Jwglxt {
         return runCatching { JSONTokener(escaped).nextValue() as String }.getOrDefault(escaped)
     }
 
-    private val weekRe = Regex("""(\d+(?:-\d+)?(?:\s*,\s*\d+(?:-\d+)?)*)\s*周\s*(?:[（(]?\s*(单|双)\s*[)）]?)?""")
+    private val weekRe = Regex("""(\d+(?:-\d+)?(?:\s*,\s*\d+(?:-\d+)?)*)\s*周\s*(?:[（(]?\s*(单双|单|双)\s*[)）]?)?""")
+
+    /** 全角数字、全角破折号统一成半角，免得「５－１８周」这种写法漏掉 */
+    private fun normalizeWeeksText(s: String): String {
+        val sb = StringBuilder(s.length)
+        for (ch in s) {
+            sb.append(
+                when (ch) {
+                    in '０'..'９' -> '0' + (ch - '０')
+                    '－', '—', '–', '~', '～', '至' -> '-'
+                    else -> ch
+                }
+            )
+        }
+        return sb.toString()
+    }
+
+    private val periodRe = Regex("""(\d+)\s*[-–—~至]\s*(\d+)\s*节""")
+
+    /** "(9-10节)5-18周" → 9 to 10；取不到返回 null，调用方退回表格行号 */
+    fun parsePeriods(zw: String): Pair<Int, Int>? {
+        val m = periodRe.find(zw) ?: return null
+        val a = m.groupValues[1].toIntOrNull() ?: return null
+        val b = m.groupValues[2].toIntOrNull() ?: return null
+        if (a < 1 || b < a || b > 20) return null
+        return a to b
+    }
 
     /**
      * "5-18周" → 5..18；"12-18周(双)" → 12,14,16,18；"7-17周(单)" → 奇数周。
@@ -282,7 +343,7 @@ object Jwglxt {
      * 单/双 写在最后一段后面时，管的是它前面那几段。
      */
     fun parseWeeks(text: String): List<Int> {
-        val ms = weekRe.findAll(text).toList()
+        val ms = weekRe.findAll(normalizeWeeksText(text)).toList()
         if (ms.isEmpty()) return emptyList()
         val lastParityIdx = ms.indexOfLast { it.groupValues[2].isNotEmpty() }
         val parityAll = if (lastParityIdx >= 0) ms[lastParityIdx].groupValues[2] else ""
@@ -336,16 +397,46 @@ object Jwglxt {
                 val zw = s.optString("zw").trim()
                 var weeks = parseWeeks(zw)
                 if (weeks.isEmpty()) weeks = (1..fallbackTotalWeeks).toList()
+                // 节次优先用「节/周」文字自己写的（如 (9-10节)），格子的 rowspan 只是兜底：
+                // 有的课格子跨了几行，但实际只上其中两节。
+                val pr = parsePeriods(zw)
                 out.add(
                     Course(
                         name = name,
                         teacher = s.optString("teacher").trim(),
                         room = cleanRoom(s.optString("room")),
                         day = day,
+                        start = pr?.first ?: start,
+                        end = pr?.second ?: end,
+                        weeks = weeks,
+                        weekText = zw
+                    )
+                )
+            }
+        }
+        // 列表版（#kblist_table）每行都是完整的课程信息，和格子版合并、
+        // 去重之后两边互为补漏：哪一边漏画了一条，另一条还在。
+        val listArr = o.optJSONArray("list")
+        if (listArr != null) {
+            for (i in 0 until listArr.length()) {
+                val it = listArr.getJSONObject(i)
+                val day = it.optInt("day", 0)
+                val start = it.optInt("start", 0)
+                val end = it.optInt("end", 0)
+                if (day !in 1..7 || start < 1 || end < start) continue
+                val lr = parseListText(it.optString("text")) ?: continue
+                var weeks = parseWeeks(lr.zw)
+                if (weeks.isEmpty()) weeks = (1..fallbackTotalWeeks).toList()
+                out.add(
+                    Course(
+                        name = lr.name,
+                        teacher = lr.teacher.trim(),
+                        room = cleanRoom(lr.room),
+                        day = day,
                         start = start,
                         end = end,
                         weeks = weeks,
-                        weekText = zw
+                        weekText = lr.zw
                     )
                 )
             }
@@ -362,4 +453,30 @@ object Jwglxt {
 
     private fun cleanRoom(s: String): String =
         s.replace("湖北工程学院", "").replace(Regex("\\s+"), " ").trim()
+
+    private data class ListRow(val name: String, val zw: String, val room: String, val teacher: String)
+
+    private val listLabelRe = Regex(
+        """(教学班组成|教学班名称|教学班|周数|校区|上课地点|教师|考核方式|课程学时组成|选课备注|周学时|总学时|学分)\s*[:：]"""
+    )
+
+    /**
+     * 列表版一行的文字：
+     *   "大学英语（一） 周数：5-18周 校区:湖北工程学院 上课地点：教1楼406(多媒体) 教师 ：吴智浩 教学班：…"
+     * 课程名是第一个标签之前的文字；字段按「标签：值」切。
+     */
+    private fun parseListText(text: String): ListRow? {
+        val ms = listLabelRe.findAll(text).toList()
+        if (ms.isEmpty()) return null
+        val name = text.substring(0, ms.first().range.first).trim()
+        if (name.isEmpty()) return null
+        val fields = HashMap<String, String>()
+        ms.forEachIndexed { i, m ->
+            val from = m.range.last + 1
+            val to = if (i + 1 < ms.size) ms[i + 1].range.first else text.length
+            if (from < to) fields[m.groupValues[1]] = text.substring(from, to).trim()
+        }
+        val zw = fields["周数"] ?: return null
+        return ListRow(name, zw, fields["上课地点"] ?: "", fields["教师"] ?: "")
+    }
 }
